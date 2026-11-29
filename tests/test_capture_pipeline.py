@@ -55,49 +55,65 @@ def make_pipeline(max_concurrency=2, cache=True):
     return pipeline, service, screenshot_cache
 
 
-class FilterUrlsTests(unittest.TestCase):
-    def test_invalid_and_blocked_urls_are_filtered(self):
+class SelectUrlsTests(unittest.TestCase):
+    def test_invalid_and_blocked_urls_are_reported_in_order(self):
         pipeline, _, _ = make_pipeline()
-        urls = pipeline.filter_urls(
-            [
-                "https://ok.example/",
-                "http://127.0.0.1/secret",
-                "https://blocked.example/",
-                "not a url",
-            ],
-            [],
-            ["blocked.example"],
+        rejected = [
+            "http://127.0.0.1/secret",
+            "https://blocked.example:8443/",
+            "not a url",
+        ]
+        self.assertEqual(
+            pipeline.select_urls(
+                ["https://ok.example/", *rejected], [], ["blocked.example"]
+            ),
+            (["https://ok.example/"], rejected),
         )
-        self.assertEqual(urls, ["https://ok.example"])
 
     def test_allow_local_keeps_loopback(self):
         pipeline, _, _ = make_pipeline()
-        urls = pipeline.filter_urls(
-            ["http://127.0.0.1:6185/", "http://localhost:8000/app"],
-            [],
-            [],
-            allow_local=True,
+        urls = ["http://127.0.0.1:6185/", "http://localhost:8000/app"]
+        self.assertEqual(
+            pipeline.select_urls(urls, [], [], allow_local=True), (urls, [])
         )
-        self.assertEqual(urls, ["http://127.0.0.1:6185", "http://localhost:8000/app"])
 
-    def test_duplicates_and_www_variants_collapse(self):
+    def test_www_merge_keeps_first_allowed_destination_and_distinct_paths(self):
         pipeline, _, _ = make_pipeline()
-        urls = pipeline.filter_urls(
-            [
-                "https://example.com/a",
-                "https://example.com/a/",
-                "https://www.example.com/a",
-            ],
-            [],
-            [],
-            unify_www=True,
+        self.assertEqual(
+            pipeline.select_urls(
+                [
+                    "https://example.com/a",
+                    "https://example.com/a/",
+                    "https://www.example.com/a",
+                    "https://example.com/",
+                    "https://example.com:443",
+                ],
+                [],
+                [],
+                unify_www=True,
+            ),
+            (
+                [
+                    "https://example.com/a",
+                    "https://example.com/a/",
+                    "https://example.com/",
+                ],
+                [],
+            ),
         )
-        self.assertEqual(len(urls), 1)
 
-    def test_allow_list_restricts(self):
+    def test_domain_rules_apply_to_each_actual_host_before_www_dedup(self):
         pipeline, _, _ = make_pipeline()
-        urls = pipeline.filter_urls(["https://a.com/", "https://b.com/"], ["a.com"], [])
-        self.assertEqual(urls, ["https://a.com"])
+        apex = "https://example.com/app"
+        www = "https://www.example.com/app"
+        self.assertEqual(
+            pipeline.select_urls([www, apex], [], ["www.example.com"], unify_www=True),
+            ([apex], [www]),
+        )
+        self.assertEqual(
+            pipeline.select_urls([apex, www], ["www.example.com"], [], unify_www=True),
+            ([www], [apex]),
+        )
 
 
 class CaptureBatchTests(unittest.IsolatedAsyncioTestCase):
@@ -134,6 +150,23 @@ class CaptureBatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(second[0].cached)
         self.assertFalse(first[0].cached)
         self.assertEqual(first[0].screenshot, second[0].screenshot)
+
+    async def test_www_merge_does_not_share_cache_across_destinations(self):
+        pipeline, service, _ = make_pipeline()
+        urls = [
+            "https://example.com/app",
+            "https://www.example.com/app",
+            "https://example.com/app/",
+        ]
+        outcomes = []
+        for url in urls:
+            accepted, _ = pipeline.select_urls([url], [], [], unify_www=True)
+            outcomes.extend(
+                await pipeline.capture_batch(accepted, CaptureSettings(**PARAMS))
+            )
+        self.assertEqual([url for url, _ in service.capture_log], urls)
+        self.assertEqual(len({outcome.cache_id for outcome in outcomes}), len(urls))
+        self.assertTrue(all(not outcome.cached for outcome in outcomes))
 
     async def test_param_change_misses_cache(self):
         pipeline, service, _ = make_pipeline()

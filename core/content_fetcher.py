@@ -10,6 +10,7 @@
 """
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import httpx
@@ -18,7 +19,7 @@ from bs4 import BeautifulSoup
 from astrbot.api import logger
 
 from .screenshot import ScreenshotError, ScreenshotService
-from .urls import is_valid_url
+from .urls import WebURL, check_url
 
 # 单个响应体的大小上限
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
@@ -99,6 +100,8 @@ class ContentFetcher:
         fetch_mode: str = "httpx",
         screenshot_service: ScreenshotService | None = None,
         allow_local: bool = False,
+        allowed_domains: Sequence[str] = (),
+        blocked_domains: Sequence[str] = (),
     ):
         """初始化正文抓取器。
 
@@ -111,7 +114,9 @@ class ContentFetcher:
             max_content_length: 正文长度上限（字符）。
             fetch_mode: 抓取方式（httpx/browser）。
             screenshot_service: 浏览器模式使用的截图服务。
-            allow_local: 是否允许本地/内网地址（SSRF 防护开关）。
+            allow_local: 是否允许本地或内网字面地址。
+            allowed_domains: 允许访问的域名；留空不限制。
+            blocked_domains: 禁止访问的域名。
         """
         self.timeout = timeout
         self.user_agent = user_agent
@@ -122,6 +127,8 @@ class ContentFetcher:
         self.fetch_mode = "browser" if fetch_mode == "browser" else "httpx"
         self.screenshot_service = screenshot_service
         self.allow_local = allow_local
+        self.allowed_domains = allowed_domains
+        self.blocked_domains = blocked_domains
 
     def apply_runtime_config(self, settings: dict) -> None:
         """应用运行中的配置更新。"""
@@ -134,6 +141,8 @@ class ContentFetcher:
             "max_content_length": "max_content_length",
             "fetch_mode": "fetch_mode",
             "allow_local_addresses": "allow_local",
+            "allowed_domains": "allowed_domains",
+            "blocked_domains": "blocked_domains",
         }
         for key, attr in mapping.items():
             if key in settings:
@@ -141,6 +150,19 @@ class ContentFetcher:
                 if attr == "fetch_mode":
                     value = "browser" if value == "browser" else "httpx"
                 setattr(self, attr, value)
+
+    def _check_destination(self, url: str) -> WebURL | None:
+        """Apply the same destination rules to requests and redirect targets.
+
+        Args:
+            url: Complete URL from a caller, redirect or browser.
+
+        Returns:
+            The parsed URL if allowed, otherwise None.
+        """
+        return check_url(
+            url, self.allow_local, self.allowed_domains, self.blocked_domains
+        )
 
     async def fetch(self, url: str, fetch_mode: str | None = None) -> ContentResult:
         """抓取网页并返回标题与可读正文。
@@ -153,8 +175,10 @@ class ContentFetcher:
             FetchError: URL 不合法、访问失败或解析失败。
         """
         mode = fetch_mode or self.fetch_mode
-        if not is_valid_url(url, self.allow_local):
+        destination = self._check_destination(url)
+        if destination is None:
             raise FetchError(f"无效或被禁止访问的 URL: {url}")
+        url = destination.url
 
         if mode == "browser":
             try:
@@ -193,10 +217,14 @@ class ContentFetcher:
                         raise FetchError(f"跳转缺少目标地址: {current_url}")
                     if hop == MAX_REDIRECTS:
                         raise FetchError(f"跳转次数超过上限: {url}")
-                    next_url = urljoin(str(response.url), location)
-                    if not is_valid_url(next_url, self.allow_local):
+                    try:
+                        next_url = urljoin(str(response.url), location)
+                    except ValueError as exc:
+                        raise FetchError("跳转目标地址格式无效") from exc
+                    destination = self._check_destination(next_url)
+                    if destination is None:
                         raise FetchError(f"跳转目标不允许访问: {next_url}")
-                    current_url = next_url
+                    current_url = destination.url
                     continue
 
                 if response.status_code >= 400:
@@ -279,7 +307,7 @@ class ContentFetcher:
         if self.screenshot_service is None:
             raise FetchError("浏览器渲染方式不可用：截图服务未初始化")
         final_url, html = await self.screenshot_service.render_html(url)
-        if not is_valid_url(final_url, self.allow_local):
+        if self._check_destination(final_url) is None:
             raise FetchError(f"跳转后的地址不允许访问: {final_url}")
         title, content, truncated = self._extract_readable(html)
         if not content:

@@ -67,6 +67,41 @@ class ReadableExtractionTests(unittest.TestCase):
 
 
 class FetchValidationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_domain_rules_checked_before_request_and_on_redirect(self):
+        fetcher = ContentFetcher(
+            allowed_domains=["example.com"], blocked_domains=["deny.example.com"]
+        )
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(str(request.url))
+            return httpx.Response(302, headers={"Location": "//deny.example.com:8443/"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with patch.object(fetcher, "_get_client", return_value=client):
+                with self.assertRaisesRegex(FetchError, "被禁止访问"):
+                    await fetcher.fetch("https://other.example/")
+                with self.assertRaisesRegex(FetchError, "跳转目标不允许访问"):
+                    await fetcher.fetch("HTTPS://Example.COM/demo/")
+
+        self.assertEqual(requests, ["https://example.com/demo/"])
+
+    async def test_browser_content_checks_final_host_before_returning_text(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        service = SimpleNamespace(
+            render_html=AsyncMock(return_value=("https://blocked.example/", HTML_FULL))
+        )
+        fetcher = ContentFetcher(
+            fetch_mode="browser",
+            screenshot_service=service,
+            blocked_domains=["blocked.example"],
+        )
+        with self.assertRaisesRegex(FetchError, "跳转后的地址不允许访问"):
+            await fetcher.fetch("https://example.com/a/")
+        service.render_html.assert_awaited_once_with("https://example.com/a/")
+
     async def test_invalid_url_is_rejected_before_any_request(self):
         fetcher = ContentFetcher()
         with self.assertRaises(FetchError):

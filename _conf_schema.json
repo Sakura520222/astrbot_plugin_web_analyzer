@@ -14,7 +14,7 @@
       },
       "enable_no_protocol_url": {
         "description": "识别无协议头的链接", "type": "bool", "default": false,
-        "hint": "例如 www.example.com。"
+        "hint": "例如 x.com:8080?q=1、例子.中国/路径或 www.example.com；仅用于聊天和命令。"
       },
       "default_protocol": {
         "description": "补全协议", "type": "string", "default": "https", "_special": "select",
@@ -113,7 +113,7 @@
       },
       "enable_unified_domain": {
         "description": "合并 www 域名", "type": "bool", "default": false,
-        "hint": "将 example.com 与 www.example.com 等变体统一处理。"
+        "hint": "只在同一批截图中合并 www 变体，保留第一个获准的地址，不改写导航目标。"
       },
       "allow_local_addresses": {
         "description": "允许访问本地与内网地址", "type": "bool", "default": false,

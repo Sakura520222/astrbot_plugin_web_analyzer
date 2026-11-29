@@ -1,123 +1,281 @@
-"""
-URL 与域名规则模块
-
-提供链接提取、格式校验、规范化和域名访问控制。
-截图与正文抓取共用同一套校验规则。
-"""
+"""Recognize chat links, parse HTTP URLs and check destination policies."""
 
 import ipaddress
 import re
-from urllib.parse import urlparse
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
 
-# 带协议头的 URL：排除中文等非 ASCII 字符
-_PROTOCOL_URL_PATTERN = r"https?://[^\s一-鿿]+"
-# 无协议头的 URL：域名 + 可选路径
-_NO_PROTOCOL_URL_PATTERN = (
-    r"(?<![a-zA-Z0-9_.-])"
-    r"(?:www\.)?[a-zA-Z0-9][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]"
-    r"(?:\.[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9])+"
-    r"(?![a-zA-Z0-9_-]|\.[a-zA-Z0-9-])(?:/[^\s一-鿿]*)?"
+import idna
+
+_TEXT_BREAK = r"""\s\x00-\x1f\x7f<>"`，。！？、；：（）【】《》「」『』“”‘’"""
+_AUTHORITY_CHAR = rf"[^{_TEXT_BREAK}/?#,;!()\[\]{{}}'*~]"
+_AUTHORITY = re.compile(rf"(?:\[[0-9a-f:.]+\])?{_AUTHORITY_CHAR}*", re.I)
+_TAIL = re.compile(rf"[/#?][^{_TEXT_BREAK}]*")
+_SCHEME_START = (
+    r"(?<![a-z0-9_+@./%\\-])"
+    r"(?P<prefix>(?:[a-z][a-z0-9+.-]*:)?//|(?:mailto|data|tel|file):)"
 )
-_NO_PROTOCOL_SUFFIXES = ".,;:!?)'\""
+_SCHEME = re.compile(_SCHEME_START, re.I)
+_LABEL = r"[\ẁ-ͯ-]"
+_BARE_START = (
+    r"(?<![\ẁ-ͯ+@.．｡/%\\-])"
+    rf"(?={_LABEL}+(?:[.．｡]{_LABEL}+)+|localhost\b|\[[0-9a-f]*:)"
+)
+_LINK_START = re.compile(rf"{_SCHEME_START}|{_BARE_START}", re.I)
+_TRAILING = ".,;:!?"
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
+_INVALID_URL_CHAR = re.compile(r"""[\s\x00-\x1f\x7f-\x9f<>"`\\]""")
+_NUMERIC_LABEL = re.compile(r"(?:[0-9]+|0x[0-9a-f]*)")
+_ROOT_TLDS = frozenset(
+    line.lower()
+    for line in Path(__file__)
+    .with_name("tlds-alpha-by-domain.txt")
+    .read_text(encoding="ascii")
+    .splitlines()
+    if line and not line.startswith("#")
+)
+
+
+@dataclass(frozen=True, slots=True)
+class WebURL:
+    """A parsed URL with an ASCII destination host for policy checks.
+
+    Attributes:
+        scheme: HTTP or HTTPS scheme in lower case.
+        authority: Normalized host and any explicit port for navigation.
+        host: ASCII host without IPv6 brackets or a DNS root dot.
+        port: Effective TCP port, including scheme defaults.
+        tail: Original path, query and fragment, including delimiters.
+        address: IP used for destination checks, with mapped IPv6 reduced to IPv4;
+            None for a DNS name.
+    """
+
+    scheme: str
+    authority: str
+    host: str
+    port: int
+    tail: str
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address | None
+
+    @property
+    def url(self) -> str:
+        """Return the navigation URL, preserving the original tail."""
+        return f"{self.scheme}://{self.authority}{self.tail}"
 
 
 def extract_urls(
     text: str, enable_no_protocol: bool = False, default_protocol: str = "https"
 ) -> list[str]:
-    """从文本中提取所有 URL 链接。
+    """Scan chat text in order without applying network access policy.
 
     Args:
-        text: 消息文本。
-        enable_no_protocol: 是否识别没有协议头的链接（如 www.example.com）。
-        default_protocol: 无协议头链接补全的协议。
+        text: Chat or command text, optionally with punctuation or wrappers.
+        enable_no_protocol: Allow inferred URLs in addition to HTTP(S) URLs.
+        default_protocol: Scheme to assign to inferred URLs.
 
     Returns:
-        提取到的 URL 列表。
+        Syntactically valid links with schemes, in message order.
     """
-    urls = re.findall(_PROTOCOL_URL_PATTERN, text)
-    if enable_no_protocol:
-        remainder = text
-        for url in urls:
-            remainder = remainder.replace(url, "")
-        for match in re.findall(_NO_PROTOCOL_URL_PATTERN, remainder):
-            cleaned = match.rstrip(_NO_PROTOCOL_SUFFIXES)
-            url = f"{default_protocol}://{cleaned}"
-            # Extract candidates without applying the caller's local access policy.
-            if is_valid_url(url, allow_local=True):
-                urls.append(url)
+    urls = []
+    starts = _LINK_START if enable_no_protocol else _SCHEME
+    pos = 0
+    while start := starts.search(text, pos):
+        prefix = (start["prefix"] or "").lower()
+        authority = _AUTHORITY.match(text, start.end())
+        assert authority is not None  # An empty authority is also a match.
+        tail = _TAIL.match(text, authority.end())
+        at = start.start()
+        pos = max(at + 1, tail.end() if tail else authority.end())
+        if not authority[0] or prefix not in ("", "//", "http://", "https://"):
+            continue
+
+        opener = text[at - 1] if at else ""
+        if opener == "[" and (label_end := text.find("](", at, pos + 2)) >= 0:
+            # A URL-shaped Markdown label is not a second destination.
+            pos = label_end + 2
+            continue
+        candidate = text[at:pos]
+        if not (opener == "<" and text.startswith(">", pos)):
+            wrapper = next(
+                (mark for mark in ("**", "~~", "*", "'") if text.endswith(mark, 0, at)),
+                "",
+            )
+            candidate = _trim_chat_suffix(candidate, wrapper)
+        explicit = prefix in ("http://", "https://")
+        if not explicit:
+            if not enable_no_protocol or default_protocol not in ("http", "https"):
+                continue
+            candidate = f"{default_protocol}://{candidate.removeprefix('//')}"
+        parsed = parse_url(candidate)
+        if parsed is None:
+            continue
+        if not explicit and prefix != "//" and not parsed.address:
+            _, dot, tld = parsed.host.rpartition(".")
+            if (
+                parsed.host != "localhost"
+                and tld != "localhost"
+                and not (dot and tld in _ROOT_TLDS)
+            ):
+                continue
+        urls.append(candidate)
     return urls
 
 
-def is_valid_url(url: str, allow_local: bool = False) -> bool:
-    """校验 URL 格式，并拒绝指向内网/回环地址的目标（SSRF 防护）。
-
-    仅检查 URL 中直接书写的 IP 与 localhost 域名，不解析 DNS：
-    本地代理工具会劫持 DNS。allow_local 开启时放行本地/内网目标，
-    供用户在可信网络环境截图或读取本地服务。
+def _trim_chat_suffix(candidate: str, wrapper: str) -> str:
+    """Remove prose punctuation and unpaired closing delimiters from a suffix.
 
     Args:
-        url: 待校验的 URL。
-        allow_local: 是否允许本地/内网地址。
+        candidate: Text span beginning at the scheme or hostname.
+        wrapper: Optional leading quote or Markdown emphasis marker.
 
     Returns:
-        URL 是否有效。
+        Candidate with external delimiters removed.
     """
-    try:
-        parsed = urlparse(url)
-        if parsed.scheme.lower() not in ("http", "https"):
-            return False
-        if not parsed.netloc or not parsed.hostname:
-            return False
-        hostname = parsed.hostname.removesuffix(".")
-        if hostname == "localhost" or hostname.endswith(".localhost"):
-            return allow_local
-        try:
-            addr = ipaddress.ip_address(hostname)
-        except ValueError:
-            # Browsers treat a numeric final label as part of an IPv4 address.
-            return not hostname.rsplit(".", 1)[-1].isdigit()
-        return allow_local or not (
-            addr.is_private
-            or addr.is_loopback
-            or addr.is_link_local
-            or addr.is_reserved
-        )
-    except Exception:
-        return False
+    candidate = candidate.rstrip(_TRAILING)
+    if wrapper:
+        candidate = candidate.removesuffix(wrapper).rstrip(_TRAILING)
+    if not candidate or candidate[-1] not in _CLOSERS:
+        return candidate
+    stack = []
+    unmatched = set()
+    for i, char in enumerate(candidate):
+        if char in "([{":
+            stack.append(char)
+        elif char in _CLOSERS:
+            if stack and stack[-1] == _CLOSERS[char]:
+                stack.pop()
+            else:
+                unmatched.add(i)
+    end = len(candidate)
+    while end and (end - 1 in unmatched or candidate[end - 1] in _TRAILING):
+        end -= 1
+    return candidate[:end]
 
 
-def normalize_url(url: str, unify_www: bool = False) -> str:
-    """规范化 URL：小写协议与域名，去掉路径尾部斜杠。
+def parse_url(url: str) -> WebURL | None:
+    """Parse a complete HTTP(S) URL without repairing malformed authorities.
 
     Args:
-        url: 待规范化的 URL。
-        unify_www: 开启时给非 IP 主机补 www. 前缀，
-            使 example.com 与 www.example.com 归一（用于缓存与去重）。
+        url: A complete URL, not a chat text span.
+
+    Returns:
+        The parsed request URL, or None for invalid or ambiguous syntax.
     """
+    if _INVALID_URL_CHAR.search(url):
+        return None
     try:
-        parsed = urlparse(url)
-        netloc = _normalize_netloc(parsed.netloc.lower(), unify_www)
-        normalized = parsed._replace(
-            scheme=parsed.scheme.lower(),
-            netloc=netloc,
-            path=parsed.path.rstrip("/"),
-        )
-        return normalized.geturl()
-    except Exception:
-        return url
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        if "@" in parts.netloc or "%" in parts.netloc or parts.netloc.endswith(":"):
+            return None
+        port = parts.port
+        if port == 0:
+            return None
+        if parts.netloc.startswith("["):
+            suffix = parts.netloc.partition("]")[2]
+            if suffix and not suffix.startswith(":"):
+                return None
+            ipv6 = ipaddress.IPv6Address(parts.hostname)
+            host = str(ipv6)
+            authority = f"[{host}]"
+            # Match mapped addresses as IPv4 without changing the HTTP authority.
+            address = ipv6.ipv4_mapped or ipv6
+        else:
+            raw_host = parts.netloc.partition(":")[0]
+            if "[" in raw_host or "]" in raw_host or len(raw_host) > 1024:
+                return None
+            authority = idna.encode(raw_host, uts46=True).decode("ascii")
+            host = authority.removesuffix(".")
+            try:
+                address = ipaddress.IPv4Address(host)
+            except ValueError:
+                # Do not hand legacy numeric IPv4 forms to a more permissive client.
+                if _NUMERIC_LABEL.fullmatch(host.rsplit(".", 1)[-1]):
+                    return None
+                address = None
+            else:
+                authority = str(address)
+    except (ValueError, UnicodeError):
+        return None
+
+    if port is not None:
+        authority += f":{port}"
+    return WebURL(
+        parts.scheme,
+        authority,
+        host,
+        port if port is not None else (443 if parts.scheme == "https" else 80),
+        url[len(parts.scheme) + 3 + len(parts.netloc) :],
+        address,
+    )
 
 
-def _normalize_netloc(netloc: str, unify_www: bool) -> str:
-    """按需把裸域名归一到 www. 形式；IP 与已带 www 的主机保持原样。"""
-    if not unify_www or not netloc or "." not in netloc:
-        return netloc
-    if netloc.startswith("www.") or ".www." in netloc:
-        return netloc
-    try:
-        ipaddress.ip_address(netloc)
-        return netloc
-    except ValueError:
-        return f"www.{netloc}"
+def check_url(
+    url: str,
+    allow_local: bool = False,
+    allowed_domains: Sequence[str] = (),
+    blocked_domains: Sequence[str] = (),
+) -> WebURL | None:
+    """Check the parsed destination against literal and domain rules.
+
+    Args:
+        url: Complete HTTP(S) URL to check.
+        allow_local: Permit local and private literals and localhost names.
+        allowed_domains: Optional hostname or IP rules limiting allowed targets.
+        blocked_domains: Hostname or IP rules that take precedence over allows.
+
+    Returns:
+        The parsed URL if allowed, otherwise None. No DNS lookup is performed.
+    """
+    parsed = parse_url(url)
+    if parsed is None:
+        return None
+    if not allow_local:
+        ip = parsed.address
+        if parsed.host == "localhost" or parsed.host.endswith(".localhost"):
+            return None
+        if ip and (not ip.is_global or ip.is_multicast or ip.is_reserved):
+            return None
+    if _matches_domain(parsed, blocked_domains):
+        return None
+    if allowed_domains and not _matches_domain(parsed, allowed_domains):
+        return None
+    return parsed
+
+
+def _matches_domain(url: WebURL, rules: Sequence[str]) -> bool:
+    """Match exact IPs or hostname labels, optionally restricted to one port.
+
+    Args:
+        url: Parsed URL being checked.
+        rules: Domain or IP rules, optionally with a port.
+
+    Returns:
+        Whether a rule matches the actual destination.
+    """
+    for rule in rules:
+        rule = rule.strip()
+        if not rule or any(c in rule for c in "/?#"):
+            continue
+        if rule.count(":") > 1 and not rule.startswith("["):
+            rule = f"[{rule}]"
+        parsed = parse_url(f"https://{rule}")
+        if parsed is None:
+            continue
+        has_port = ":" in rule.split("]")[-1]
+        if has_port and url.port != parsed.port:
+            continue
+        if parsed.address is not None:
+            if url.address == parsed.address:
+                return True
+        elif url.address is None and (
+            url.host == parsed.host or url.host.endswith("." + parsed.host)
+        ):
+            return True
+    return False
 
 
 def parse_domain_list(domain_text: str) -> list[str]:
@@ -132,47 +290,6 @@ def parse_group_list(group_text: str) -> list[str]:
     if not group_text:
         return []
     return [group.strip() for group in str(group_text).split("\n") if group.strip()]
-
-
-def is_domain_allowed(
-    url: str, allowed_domains: list[str], blocked_domains: list[str]
-) -> bool:
-    """按访问规则判断 URL 是否允许访问。
-
-    优先级：
-    1. 命中禁止列表 → 拒绝；
-    2. 允许列表非空且未命中 → 拒绝；
-    3. 其余放行。
-
-    Args:
-        url: 完整 URL。
-        allowed_domains: 允许的域名列表。
-        blocked_domains: 禁止的域名列表。
-
-    Returns:
-        是否允许访问。
-    """
-    try:
-        domain = urlparse(url).netloc.lower()
-    except Exception:
-        return False
-    if _matches_domain(domain, blocked_domains):
-        return False
-    if allowed_domains and not _matches_domain(domain, allowed_domains):
-        return False
-    return True
-
-
-def _matches_domain(domain: str, patterns: list[str]) -> bool:
-    """后缀匹配域名列表，支持子域名；不匹配空串或非域名的意外输入。"""
-    domain = domain.rstrip(".")
-    for pattern in patterns:
-        candidate = str(pattern).lower().rstrip(".")
-        if not candidate:
-            continue
-        if domain == candidate or domain.endswith("." + candidate):
-            return True
-    return False
 
 
 def is_container_environment() -> bool:

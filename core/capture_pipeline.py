@@ -14,7 +14,7 @@ from astrbot.api import logger
 from .cache import ScreenshotCache, build_cache_key
 from .error_handler import ErrorHandler
 from .screenshot import ScreenshotService
-from .urls import is_domain_allowed, is_valid_url, normalize_url
+from .urls import check_url
 
 
 @dataclass
@@ -85,32 +85,44 @@ class CapturePipeline:
         if "max_concurrency" in settings:
             self.max_concurrency = max(1, min(20, int(settings["max_concurrency"])))
 
-    def filter_urls(
+    def select_urls(
         self,
         urls: list[str],
         allowed_domains: list[str],
         blocked_domains: list[str],
         unify_www: bool = False,
         allow_local: bool = False,
-    ) -> list[str]:
-        """校验、去重并按访问规则过滤 URL 列表。"""
-        valid = {
-            url.strip().strip("`")
-            for url in urls
-            if url and is_valid_url(url.strip().strip("`"), allow_local)
-        }
-        normalized = []
+    ) -> tuple[list[str], list[str]]:
+        """Check destinations before deduplicating the accepted batch.
+
+        Args:
+            urls: Complete URLs in message or tool argument order.
+            allowed_domains: Optional list of allowed hosts.
+            blocked_domains: List of disallowed hosts.
+            unify_www: Treat leading www variants as duplicates in this batch.
+            allow_local: Allow local address literals and localhost names.
+
+        Returns:
+            Accepted navigation URLs and the original rejected inputs.
+        """
+        accepted, rejected = [], []
         seen = set()
-        for url in sorted(valid):
-            normalized_url = normalize_url(url, unify_www)
-            if normalized_url in seen:
+        for url in urls:
+            parsed = check_url(url, allow_local, allowed_domains, blocked_domains)
+            if parsed is None:
+                rejected.append(url)
                 continue
-            seen.add(normalized_url)
-            if is_domain_allowed(normalized_url, allowed_domains, blocked_domains):
-                normalized.append(normalized_url)
-            else:
-                logger.info(f"URL 不在允许访问的域名内，跳过: {normalized_url}")
-        return normalized
+            host = parsed.host
+            if unify_www and host.startswith("www.") and "." in host[4:]:
+                host = host[4:]
+            if parsed.authority.partition(":")[0].endswith("."):
+                host += "."
+            tail = parsed.tail if parsed.tail.startswith("/") else f"/{parsed.tail}"
+            key = (parsed.scheme, host, parsed.port, tail)
+            if key not in seen:
+                seen.add(key)
+                accepted.append(parsed.url)
+        return accepted, rejected
 
     async def capture_batch(
         self, urls: list[str], settings: CaptureSettings
