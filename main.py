@@ -27,7 +27,7 @@ from .core.config_loader import ConfigLoader
 from .core.content_fetcher import ContentFetcher, FetchError
 from .core.messaging import MessageHelpers
 from .core.screenshot import ScreenshotService
-from .core.urls import extract_urls
+from .core.urls import extract_urls, parse_url
 
 PLUGIN_NAME = "astrbot_plugin_web_analyzer"
 
@@ -310,13 +310,19 @@ class WebScreenshotPlugin(Star):
         raw_urls = extract_urls(
             message_text, s["enable_no_protocol_url"], s["default_protocol"]
         )
-        accepted, _ = self.pipeline.select_urls(
+        accepted, rejected = self.pipeline.select_urls(
             raw_urls,
             s["allowed_domains"],
             s["blocked_domains"],
             s["enable_unified_domain"],
             s["allow_local_addresses"],
         )
+        for url in rejected:
+            # Log only the authority; the path or query may contain secrets.
+            if destination := parse_url(url):
+                logger.info(
+                    f"Screenshot destination rejected by access rules: {destination.authority}"
+                )
         return accepted
 
     def _get_group_id(self, event: AstrMessageEvent) -> str | None:

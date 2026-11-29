@@ -235,6 +235,24 @@ class DestinationRuleTests(unittest.TestCase):
         )
         self.assertIsNone(check_url("https://[::1]/", True, blocked_domains=["::1"]))
 
+    def test_ip_rules_match_ipv4_and_mapped_ipv6_equally(self):
+        cases = (
+            ("192.0.2.1", "[::ffff:c000:201]", "192.0.2.1:"),
+            ("[::ffff:192.0.2.1]", "192.0.2.1", "[::ffff:"),
+            ("[::ffff:c000:201]", "192.0.2.1", "[::ffff:"),
+        )
+        for host, rule, authority_prefix in cases:
+            url = f"https://{host}:8443/demo/"
+            with self.subTest(host=host, rule=rule):
+                self.assertIsNone(check_url(url, True, blocked_domains=[rule]))
+                self.assertIsNone(
+                    check_url(url, True, blocked_domains=[f"{rule}:8443"])
+                )
+                allowed = check_url(url, True, allowed_domains=[f"{rule}:8443"])
+                self.assertTrue(allowed.url.startswith(f"https://{authority_prefix}"))
+                self.assertTrue(allowed.url.endswith(":8443/demo/"))
+                self.assertIsNone(check_url(url, True, allowed_domains=[f"{rule}:443"]))
+
     def test_domain_rules_use_idna_and_label_boundaries(self):
         self.assertIsNone(
             check_url("https://xn--bcher-kva.de/", blocked_domains=["BÜCHER.DE"])

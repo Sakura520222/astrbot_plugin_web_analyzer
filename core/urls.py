@@ -48,7 +48,8 @@ class WebURL:
         host: ASCII host without IPv6 brackets or a DNS root dot.
         port: Effective TCP port, including scheme defaults.
         tail: Original path, query and fragment, including delimiters.
-        address: Parsed IP literal, or None for a DNS name.
+        address: IP used for destination checks, with mapped IPv6 reduced to IPv4;
+            None for a DNS name.
     """
 
     scheme: str
@@ -177,9 +178,11 @@ def parse_url(url: str) -> WebURL | None:
             suffix = parts.netloc.partition("]")[2]
             if suffix and not suffix.startswith(":"):
                 return None
-            address = ipaddress.IPv6Address(parts.hostname)
-            host = str(address)
+            ipv6 = ipaddress.IPv6Address(parts.hostname)
+            host = str(ipv6)
             authority = f"[{host}]"
+            # Match mapped addresses as IPv4 without changing the HTTP authority.
+            address = ipv6.ipv4_mapped or ipv6
         else:
             raw_host = parts.netloc.partition(":")[0]
             if "[" in raw_host or "]" in raw_host or len(raw_host) > 1024:
@@ -232,8 +235,6 @@ def check_url(
         return None
     if not allow_local:
         ip = parsed.address
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
         if parsed.host == "localhost" or parsed.host.endswith(".localhost"):
             return None
         if ip and (not ip.is_global or ip.is_multicast or ip.is_reserved):
@@ -267,8 +268,11 @@ def _matches_domain(url: WebURL, rules: Sequence[str]) -> bool:
         has_port = ":" in rule.split("]")[-1]
         if has_port and url.port != parsed.port:
             continue
-        if url.host == parsed.host or (
-            parsed.address is None and url.host.endswith("." + parsed.host)
+        if parsed.address is not None:
+            if url.address == parsed.address:
+                return True
+        elif url.address is None and (
+            url.host == parsed.host or url.host.endswith("." + parsed.host)
         ):
             return True
     return False
