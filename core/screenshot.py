@@ -57,10 +57,6 @@ class ScreenshotError(Exception):
     """网页截图相关错误"""
 
 
-class ScreenshotLimitError(ScreenshotError):
-    """页面内容超出截图限制（像素预算等）"""
-
-
 class ScreenshotService:
     """系统浏览器截图服务
 
@@ -187,7 +183,7 @@ class ScreenshotService:
         """截取网页，返回 (图片数据, 页面标题, 最终 URL)。
 
         仅当故障指向浏览器实例本身时按配置次数更换实例重试；
-        页面自身的问题（加载失败、内容超限）不重试。
+        页面加载失败、截图响应超限或截图命令超时均不重试。
 
         Raises:
             ScreenshotError: 截图失败。

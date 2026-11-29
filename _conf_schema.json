@@ -51,7 +51,7 @@
   "screenshot": {
     "description": "截图",
     "type": "object",
-    "hint": "使用系统 Chrome / Edge / Chromium 截图。单张最多 1000 万像素。",
+    "hint": "使用系统 Chrome / Edge / Chromium 截图。整页截图的资源消耗随页面尺寸增加。",
     "items": {
       "screenshot_width": {
         "description": "视口宽度（像素）", "type": "int", "default": 1280,
@@ -86,7 +86,7 @@
       },
       "screenshot_retry_count": {
         "description": "失败重试次数", "type": "int", "default": 1,
-        "hint": "浏览器实例故障时更换实例重试的次数；页面加载失败或内容超限不重试。", "minimum": 0, "maximum": 3
+        "hint": "浏览器实例故障时更换实例重试的次数；页面加载失败、截图响应超限或截图超时不重试。", "minimum": 0, "maximum": 3
       },
       "enable_crop": {
         "description": "启用裁剪", "type": "bool", "default": false,
