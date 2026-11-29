@@ -16,9 +16,12 @@ import signal
 import subprocess
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import psutil
+from websockets.exceptions import ConnectionClosed
+from websockets.frames import CloseCode
 
 try:
     from websockets.asyncio.client import connect as _ws_connect
@@ -537,7 +540,12 @@ class CDPPage:
         }
         if format == "jpeg" and quality is not None:
             params["quality"] = max(1, min(100, int(quality)))
-        result = await self._send("Page.captureScreenshot", params, timeout=timeout)
+        try:
+            result = await self._send("Page.captureScreenshot", params, timeout=timeout)
+        except CdpTimeoutError as exc:
+            # Don't repeat an expensive capture on another browser after a timeout.
+            exc.instance_failure = False
+            raise
         return base64.b64decode(result["data"])
 
     async def close(self):
@@ -860,7 +868,9 @@ class BrowserInstance:
                 timeout if timeout is not None else self.command_timeout
             ):
                 async with self._send_lock:
-                    await self._ws.send(json.dumps(message))
+                    # The reader reports the classified close to pending commands.
+                    with suppress(ConnectionClosed):
+                        await self._ws.send(json.dumps(message))
                 return await future
         except TimeoutError:
             raise CdpTimeoutError(f"CDP command timed out: {method}") from None
@@ -876,6 +886,8 @@ class BrowserInstance:
                 future.exception()
 
     async def _reader_loop(self):
+        error_type = BrowserError
+        reason = "Browser DevTools connection disconnected"
         try:
             async for raw in self._ws:
                 message = json.loads(raw)
@@ -899,12 +911,23 @@ class BrowserInstance:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if (
+                isinstance(exc, ConnectionClosed)
+                and exc.sent is not None
+                and exc.sent.code == CloseCode.MESSAGE_TOO_BIG
+                and exc.rcvd_then_sent is not True
+            ):
+                error_type = PageLimitError
+                reason = (
+                    f"DevTools response exceeds the {_WS_MAX_SIZE // (1024 * 1024)} MiB "
+                    "transport limit"
+                )
             self._report_disconnect(repr(exc))
         else:
             self._report_disconnect("closed by the browser")
         finally:
             self._ws_alive = False
-            self._fail_pending_commands("Browser DevTools connection disconnected")
+            self._fail_pending_commands(reason, error_type)
 
     def _report_disconnect(self, reason: str) -> None:
         """Log why the DevTools connection ended together with the process state."""
@@ -923,10 +946,12 @@ class BrowserInstance:
             f"Browser DevTools connection lost ({reason}); browser process {state}"
         )
 
-    def _fail_pending_commands(self, reason: str):
+    def _fail_pending_commands(
+        self, reason: str, error_type: type[BrowserError] = BrowserError
+    ):
         for future in self._pending_commands.values():
             if not future.done():
-                future.set_exception(BrowserError(reason))
+                future.set_exception(error_type(reason))
         for page in self._pages.values():
             page._lifecycle_changed.set()
 

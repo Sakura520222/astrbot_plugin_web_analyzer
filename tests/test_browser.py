@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import psutil
 from test_support import ScreenshotService, browser_module, screenshot_module
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close, CloseCode
 
 analyzer_module = screenshot_module
 BrowserInstance = browser_module.BrowserInstance
@@ -246,6 +248,17 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
             timeout=None,
         )
 
+    async def test_screenshot_command_timeout_is_not_an_instance_failure(self):
+        page = CDPPage(None, "tab", "session")
+        page._send = AsyncMock(
+            side_effect=CdpTimeoutError("CDP command timed out: Page.captureScreenshot")
+        )
+
+        with self.assertRaises(CdpTimeoutError) as caught:
+            await page.screenshot(full_page=True)
+
+        self.assertFalse(caught.exception.instance_failure)
+
     async def test_oversized_html_is_rejected(self):
         page = CDPPage(None, "tab", "session")
         page._send = AsyncMock(return_value={"exceptionDetails": {"text": "Too large"}})
@@ -356,9 +369,43 @@ class LaunchFailureTests(unittest.IsolatedAsyncioTestCase):
             await browser._reader_loop()
         log.warning.assert_called_once()
         self.assertIn("was killed by signal 9", log.warning.call_args.args[0])
-        with self.assertRaises(BrowserError):
+        with self.assertRaises(BrowserError) as caught:
             await pending
+        self.assertTrue(caught.exception.instance_failure)
         self.assertFalse(browser.is_connected())
+
+    async def test_oversized_cdp_response_is_not_an_instance_failure(self):
+        for close_during_send in (False, True):
+            with self.subTest(close_during_send=close_during_send):
+                sent = asyncio.Event()
+                close = Close(CloseCode.MESSAGE_TOO_BIG, "message too big")
+
+                class OversizedSocket:
+                    def __aiter__(self):
+                        return self
+
+                    async def __anext__(self):
+                        await sent.wait()
+                        raise ConnectionClosedError(None, close)
+
+                    async def send(self, message):
+                        sent.set()
+                        if close_during_send:
+                            raise ConnectionClosedError(None, close)
+
+                browser = BrowserInstance("unused")
+                browser._ws_alive = True
+                browser._ws = OversizedSocket()
+                reader = asyncio.create_task(browser._reader_loop())
+                try:
+                    page = CDPPage(browser, "tab", "session")
+                    with self.assertRaisesRegex(PageLimitError, "64 MiB") as caught:
+                        await page.screenshot(full_page=True, timeout=1)
+                    self.assertFalse(caught.exception.instance_failure)
+                finally:
+                    await reader
+                self.assertFalse(browser._ws_alive)
+                self.assertEqual(browser._pending_commands, {})
 
     async def test_deliberate_close_is_not_reported_as_a_lost_connection(self):
         class ClosedSocket:
@@ -573,6 +620,7 @@ class ScreenshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_page_failures_are_not_retried_on_another_instance(self):
         errors = (
             CdpNavigationError("Navigation failed: net::ERR_NAME_NOT_RESOLVED"),
+            PageLimitError("DevTools response exceeds the 64 MiB transport limit"),
             KeyError("targetId"),
         )
         for error in errors:
