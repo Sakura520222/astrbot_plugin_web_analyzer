@@ -140,6 +140,33 @@ def make_event():
 
 
 class CaptureMessageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_auto_and_command_send_the_same_ordered_destinations_to_pipeline(
+        self,
+    ):
+        plugin = make_plugin(
+            {
+                "enable_no_protocol_url": True,
+                "default_protocol": "http",
+                "enable_processing_message": False,
+                "handoff_to_model": False,
+            }
+        )
+        plugin.recall_tasks = []
+        plugin.pipeline.capture_batch = AsyncMock(return_value=[])
+        event, _ = make_event()
+        text = "x.com?from=chat，看看 [来源](https://example.com/wiki/Foo_(bar))。"
+        for prefix, handler in (
+            ("", plugin.auto_capture),
+            ("/网页截图 ", plugin.screenshot_command),
+        ):
+            with self.subTest(prefix=prefix):
+                event.message_str = prefix + text
+                self.assertEqual([result async for result in handler(event)], [])
+                self.assertEqual(
+                    plugin.pipeline.capture_batch.await_args.args[0],
+                    ["http://x.com?from=chat", "https://example.com/wiki/Foo_(bar)"],
+                )
+
     async def test_decimal_message_does_not_trigger_auto_capture(self):
         plugin = make_plugin({"enable_no_protocol_url": True})
         plugin.recall_tasks = []

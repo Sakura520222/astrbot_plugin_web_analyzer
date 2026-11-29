@@ -27,7 +27,7 @@ from .core.config_loader import ConfigLoader
 from .core.content_fetcher import ContentFetcher, FetchError
 from .core.messaging import MessageHelpers
 from .core.screenshot import ScreenshotService
-from .core.urls import extract_urls, is_domain_allowed, is_valid_url
+from .core.urls import extract_urls
 
 PLUGIN_NAME = "astrbot_plugin_web_analyzer"
 
@@ -103,6 +103,8 @@ class WebScreenshotPlugin(Star):
             fetch_mode=settings["fetch_mode"],
             screenshot_service=self.screenshot_service,
             allow_local=settings["allow_local_addresses"],
+            allowed_domains=settings["allowed_domains"],
+            blocked_domains=settings["blocked_domains"],
         )
 
     def capture_settings(self) -> CaptureSettings:
@@ -251,17 +253,14 @@ class WebScreenshotPlugin(Star):
         if not urls:
             return "没有提供有效的网页链接。"
 
-        # 与自动识别和命令共用同一套校验：格式、SSRF 防护与访问规则
         s = self._settings
-        checked = []
-        rejected = []
-        for url in urls:
-            if is_valid_url(url, s["allow_local_addresses"]) and is_domain_allowed(
-                url, s["allowed_domains"], s["blocked_domains"]
-            ):
-                checked.append(url)
-            else:
-                rejected.append(url)
+        checked, rejected = self.pipeline.select_urls(
+            urls,
+            s["allowed_domains"],
+            s["blocked_domains"],
+            s["enable_unified_domain"],
+            s["allow_local_addresses"],
+        )
 
         outcomes = []
         if checked:
@@ -311,15 +310,14 @@ class WebScreenshotPlugin(Star):
         raw_urls = extract_urls(
             message_text, s["enable_no_protocol_url"], s["default_protocol"]
         )
-        if not raw_urls:
-            return []
-        return self.pipeline.filter_urls(
+        accepted, _ = self.pipeline.select_urls(
             raw_urls,
             s["allowed_domains"],
             s["blocked_domains"],
             s["enable_unified_domain"],
             s["allow_local_addresses"],
         )
+        return accepted
 
     def _get_group_id(self, event: AstrMessageEvent) -> str | None:
         """从事件读取群聊 ID（可能为 None）。"""

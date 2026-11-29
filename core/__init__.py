@@ -11,12 +11,11 @@ from .error_handler import ErrorHandler
 from .messaging import MessageHelpers
 from .screenshot import ScreenshotError, ScreenshotService
 from .urls import (
+    check_url,
     extract_urls,
-    is_domain_allowed,
-    is_valid_url,
-    normalize_url,
     parse_domain_list,
     parse_group_list,
+    parse_url,
 )
 
 __all__ = [
@@ -36,10 +35,9 @@ __all__ = [
     "ScreenshotError",
     "ScreenshotService",
     "build_cache_key",
+    "check_url",
     "extract_urls",
-    "is_domain_allowed",
-    "is_valid_url",
-    "normalize_url",
+    "parse_url",
     "parse_domain_list",
     "parse_group_list",
 ]
