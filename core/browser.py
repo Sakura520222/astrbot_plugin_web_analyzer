@@ -38,8 +38,6 @@ _PERMANENT_SPAWN_ERRNOS = frozenset(
 _WS_MAX_SIZE = 64 * 1024 * 1024
 _LAUNCH_TIMEOUT = 20.0
 _DEFAULT_CMD_TIMEOUT = 30.0
-# Bound raw pixels before compression/base64 so PNG cannot exhaust the transport.
-_MAX_SCREENSHOT_PIXELS = 10_000_000
 _MAX_HTML_CHARS = 8_000_000
 
 
@@ -515,7 +513,7 @@ class CDPPage:
         quality: int | None = None,
         timeout: float | None = None,
     ) -> bytes:
-        """Capture a viewport or a full page, within a bounded pixel budget.
+        """Capture a viewport or a full page.
 
         Args:
             full_page: Capture the document rather than only the viewport.
@@ -524,22 +522,14 @@ class CDPPage:
             timeout: Protocol timeout in seconds.
 
         Returns:
-            Encoded image bytes. Oversized captures fail explicitly.
+            Encoded image bytes.
 
         Raises:
-            PageLimitError: The image exceeds the pixel budget.
+            ValueError: The requested image format is not supported.
         """
         format = format.lower()
         if format not in ("jpeg", "png"):
             raise ValueError(f"Unsupported screenshot format: {format}")
-        metrics = await self._send("Page.getLayoutMetrics")
-        size = metrics["cssContentSize"] if full_page else metrics["cssLayoutViewport"]
-        width = size.get("width", size.get("clientWidth", 0))
-        height = size.get("height", size.get("clientHeight", 0))
-        if width * height > _MAX_SCREENSHOT_PIXELS:
-            raise PageLimitError(
-                f"Screenshot exceeds {_MAX_SCREENSHOT_PIXELS:,} pixel limit ({width}x{height})"
-            )
         params = {
             "format": format,
             "fromSurface": True,

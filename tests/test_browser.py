@@ -233,13 +233,24 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(responses[1]["username"], "user")
         self.assertEqual(responses[2], {"response": "CancelAuth"})
 
-    async def test_oversized_screenshot_rejected_before_capture(self):
+    async def test_full_page_screenshot_does_not_precheck_layout(self):
         page = CDPPage(None, "tab", "session")
-        page._send = AsyncMock(
-            return_value={"cssContentSize": {"width": 4000, "height": 30000}}
+        page._send = AsyncMock(return_value={"data": "aW1hZ2U="})
+
+        image = await page.screenshot(full_page=True, format="png")
+
+        self.assertEqual(image, b"image")
+        page._send.assert_awaited_once_with(
+            "Page.captureScreenshot",
+            {"format": "png", "fromSurface": True, "captureBeyondViewport": True},
+            timeout=None,
         )
+
+    async def test_oversized_html_is_rejected(self):
+        page = CDPPage(None, "tab", "session")
+        page._send = AsyncMock(return_value={"exceptionDetails": {"text": "Too large"}})
         with self.assertRaises(PageLimitError) as caught:
-            await page.screenshot(full_page=True, format="png")
+            await page.content()
         self.assertFalse(caught.exception.instance_failure)
         self.assertEqual(page._send.await_count, 1)
 
@@ -562,7 +573,6 @@ class ScreenshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_page_failures_are_not_retried_on_another_instance(self):
         errors = (
             CdpNavigationError("Navigation failed: net::ERR_NAME_NOT_RESOLVED"),
-            PageLimitError("Screenshot exceeds 10,000,000 pixel limit"),
             KeyError("targetId"),
         )
         for error in errors:

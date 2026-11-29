@@ -48,7 +48,7 @@ USAGE_TEXT = (
     "astrbot_plugin_web_analyzer",
     "Sakura520222",
     "自动识别聊天中的网页链接，支持命令和助手工具截图。可设置整页、视口、裁剪和加载等待方式。助手也可按需读取网页正文。",
-    "2.0.1",
+    "2.0.2",
     "https://github.com/Sakura520222/astrbot_plugin_web_analyzer",
 )
 class WebScreenshotPlugin(Star):

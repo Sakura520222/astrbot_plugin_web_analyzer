@@ -57,10 +57,6 @@ class ScreenshotError(Exception):
     """网页截图相关错误"""
 
 
-class ScreenshotLimitError(ScreenshotError):
-    """页面内容超出截图限制（像素预算等）"""
-
-
 class ScreenshotService:
     """系统浏览器截图服务
 

@@ -48,6 +48,20 @@ class BrowserRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         return page_file.as_uri()
 
+    async def test_full_page_screenshot_exceeds_former_pixel_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            url = self.local_page(
+                temp, "<body style='margin:0;height:31327px'>Long page</body>"
+            )
+            service = ScreenshotService(enable_memory_monitor=False)
+
+            data, _, _ = await service.capture(
+                url, width=1280, height=720, full_page=True, wait_time=0
+            )
+
+            with Image.open(io.BytesIO(data)) as image:
+                self.assertEqual(image.size, (1280, 31327))
+
     async def test_screenshot_follows_redirect_before_dom_is_ready(self):
         arrived = asyncio.Event()
         user_agents = []

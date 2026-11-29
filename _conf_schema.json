@@ -51,7 +51,7 @@
   "screenshot": {
     "description": "截图",
     "type": "object",
-    "hint": "使用系统 Chrome / Edge / Chromium 截图。单张最多 1000 万像素。",
+    "hint": "使用系统 Chrome / Edge / Chromium 截图。整页截图的资源消耗随页面尺寸增加。",
     "items": {
       "screenshot_width": {
         "description": "视口宽度（像素）", "type": "int", "default": 1280,
