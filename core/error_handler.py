@@ -18,15 +18,15 @@ class ErrorHandler:
         original_error: Exception,
         url: str | None = None,
     ) -> str:
-        """生成用户可读的错误消息并记录日志。
+        """Generate a readable error message and log the original exception.
 
         Args:
-            error_type: ErrorType 中的错误类型常量。
-            original_error: 原始异常。
-            url: 相关 URL（可选）。
+            error_type: An ErrorType constant.
+            original_error: The underlying exception.
+            url: The URL involved, if available.
 
         Returns:
-            以 ❌ 开头的错误消息文本。
+            A plain-text error summary followed by diagnostic details.
         """
         config = ERROR_MESSAGES.get(error_type, ERROR_MESSAGES[ErrorType.UNKNOWN_ERROR])
         message = config["message"]
@@ -43,10 +43,10 @@ class ErrorHandler:
         detail = str(original_error)
         if len(detail) > 120:
             detail = detail[:120] + "..."
-        lines = [f"❌ {message}"]
+        lines = [message]
         if url:
-            lines.append(f"🔗 链接: {url}")
-        lines.append(f"💡 {solution}")
+            lines.append(f"链接: {url}")
+        lines.append(f"建议: {solution}")
         if detail:
             lines.append(f"详情: {detail}")
         return "\n".join(lines)

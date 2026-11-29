@@ -13,8 +13,10 @@ from urllib.parse import urlparse
 _PROTOCOL_URL_PATTERN = r"https?://[^\s一-鿿]+"
 # 无协议头的 URL：域名 + 可选路径
 _NO_PROTOCOL_URL_PATTERN = (
+    r"(?<![a-zA-Z0-9_.-])"
     r"(?:www\.)?[a-zA-Z0-9][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]"
-    r"(?:\.[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9])+(?:/[^\s一-鿿]*)?"
+    r"(?:\.[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9])+"
+    r"(?![a-zA-Z0-9_-]|\.[a-zA-Z0-9-])(?:/[^\s一-鿿]*)?"
 )
 _NO_PROTOCOL_SUFFIXES = ".,;:!?)'\""
 
@@ -39,7 +41,10 @@ def extract_urls(
             remainder = remainder.replace(url, "")
         for match in re.findall(_NO_PROTOCOL_URL_PATTERN, remainder):
             cleaned = match.rstrip(_NO_PROTOCOL_SUFFIXES)
-            urls.append(f"{default_protocol}://{cleaned}")
+            url = f"{default_protocol}://{cleaned}"
+            # Extract candidates without applying the caller's local access policy.
+            if is_valid_url(url, allow_local=True):
+                urls.append(url)
     return urls
 
 
@@ -63,23 +68,20 @@ def is_valid_url(url: str, allow_local: bool = False) -> bool:
             return False
         if not parsed.netloc or not parsed.hostname:
             return False
-        if allow_local:
-            return True
-        hostname = parsed.hostname
+        hostname = parsed.hostname.removesuffix(".")
         if hostname == "localhost" or hostname.endswith(".localhost"):
-            return False
+            return allow_local
         try:
             addr = ipaddress.ip_address(hostname)
-            if (
-                addr.is_private
-                or addr.is_loopback
-                or addr.is_link_local
-                or addr.is_reserved
-            ):
-                return False
         except ValueError:
-            pass
-        return True
+            # Browsers treat a numeric final label as part of an IPv4 address.
+            return not hostname.rsplit(".", 1)[-1].isdigit()
+        return allow_local or not (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_reserved
+        )
     except Exception:
         return False
 

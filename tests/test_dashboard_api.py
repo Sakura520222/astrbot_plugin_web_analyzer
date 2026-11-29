@@ -139,6 +139,59 @@ def make_event():
     return event, produced
 
 
+class CaptureMessageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_decimal_message_does_not_trigger_auto_capture(self):
+        plugin = make_plugin({"enable_no_protocol_url": True})
+        plugin.recall_tasks = []
+        plugin.pipeline.capture_batch = AsyncMock(return_value=[])
+        plugin.context = SimpleNamespace(send_message=AsyncMock())
+        event, produced = make_event()
+        event.message_str = "3522.727273"
+        event.send = AsyncMock()
+
+        self.assertEqual([result async for result in plugin.auto_capture(event)], [])
+        plugin.pipeline.capture_batch.assert_not_awaited()
+        plugin.context.send_message.assert_not_awaited()
+        event.send.assert_not_awaited()
+        self.assertEqual(produced, [])
+
+    async def test_auto_capture_only_delivers_successful_images(self):
+        failed = capture_pipeline_module.CaptureOutcome(
+            url="https://bad.example", error="Navigation failed"
+        )
+        success = capture_pipeline_module.CaptureOutcome(
+            url="https://ok.example", ok=True, screenshot=b"PNG-bytes"
+        )
+        for handoff in (False, True):
+            for outcomes in ([failed], [failed, success]):
+                with self.subTest(handoff=handoff, outcomes=len(outcomes)):
+                    plugin = make_plugin(
+                        {
+                            "enable_processing_message": False,
+                            "handoff_to_model": handoff,
+                        }
+                    )
+                    plugin.recall_tasks = []
+                    plugin.pipeline.capture_batch = AsyncMock(return_value=outcomes)
+                    plugin.context = SimpleNamespace(send_message=AsyncMock())
+                    event, produced = make_event()
+                    event.message_str = " ".join(outcome.url for outcome in outcomes)
+
+                    results = [result async for result in plugin.auto_capture(event)]
+
+                    self.assertEqual(
+                        [kind for kind, _ in produced], ["chain"] * (len(outcomes) - 1)
+                    )
+                    self.assertEqual(results, [] if handoff else produced)
+                    self.assertEqual(
+                        [
+                            call.args[1]
+                            for call in plugin.context.send_message.await_args_list
+                        ],
+                        produced if handoff else [],
+                    )
+
+
 class CaptureToolTests(unittest.IsolatedAsyncioTestCase):
     def _make_tool_plugin(self, settings_overrides=None):
         plugin = make_plugin(settings_overrides)
@@ -179,6 +232,25 @@ class CaptureToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("127.0.0.1", result)
         self.assertIn("已拒绝", result)
         self.assertIn("截图已发送", result)
+
+    async def test_tool_reports_failure_without_sending_a_chat_message(self):
+        plugin = self._make_tool_plugin()
+        event, produced = make_event()
+        url = "https://bad.example"
+        plugin.pipeline.capture_batch = AsyncMock(
+            return_value=[
+                capture_pipeline_module.CaptureOutcome(
+                    url=url, error="截图失败\nNavigation failed"
+                )
+            ]
+        )
+
+        result = await plugin.capture_webpage_tool(event, [url])
+
+        self.assertIn("失败：截图失败", result)
+        self.assertNotIn("Navigation failed", result)
+        plugin.context.send_message.assert_not_awaited()
+        self.assertEqual(produced, [])
 
     async def test_tool_allow_local_screenshots_loopback(self):
         plugin = self._make_tool_plugin({"allow_local_addresses": True})

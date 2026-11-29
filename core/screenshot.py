@@ -590,9 +590,9 @@ class ScreenshotService:
             self._reset_browser_detection()
             result["success"] = True
             result["message"] = (
-                "✅ 旧版浏览器文件清理成功"
+                "旧版浏览器文件清理成功"
                 if deleted_files
-                else "✅ 清理完成（未发现需要删除的旧版浏览器文件）"
+                else "清理完成（未发现需要删除的旧版浏览器文件）"
             )
         except Exception as e:
             result["message"] = f"清理旧版浏览器文件时发生意外错误: {e}"

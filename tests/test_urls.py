@@ -29,6 +29,17 @@ class ExtractUrlsTests(unittest.TestCase):
         )
         self.assertEqual(urls, ["http://foo.cn"])
 
+    def test_numeric_suffixes_are_not_bare_links(self):
+        for text in ("3522.727273", "版本 v2026.11.29", "app.example.1"):
+            with self.subTest(text=text):
+                self.assertEqual(extract_urls(text, enable_no_protocol=True), [])
+
+    def test_domains_with_numeric_subdomains_still_match(self):
+        self.assertEqual(
+            extract_urls("访问 123.example.com/page", enable_no_protocol=True),
+            ["https://123.example.com/page"],
+        )
+
     def test_cjk_text_does_not_extend_urls(self):
         urls = extract_urls("https://example.com/路径abc")
         self.assertEqual(urls, ["https://example.com/"])
@@ -66,6 +77,12 @@ class ValidUrlTests(unittest.TestCase):
     def test_allow_local_still_rejects_bad_schemes(self):
         self.assertFalse(is_valid_url("ftp://127.0.0.1/", allow_local=True))
         self.assertFalse(is_valid_url("not a url", allow_local=True))
+
+    def test_numeric_suffix_requires_a_valid_ipv4_address(self):
+        for url in ("https://3522.727273/", "https://app.example.1/"):
+            with self.subTest(url=url):
+                self.assertFalse(is_valid_url(url))
+                self.assertFalse(is_valid_url(url, allow_local=True))
 
     def test_accepts_public_urls(self):
         self.assertTrue(is_valid_url("https://example.com/x"))

@@ -48,7 +48,7 @@ USAGE_TEXT = (
     "astrbot_plugin_web_analyzer",
     "Sakura520222",
     "自动识别聊天中的网页链接，支持命令和助手工具截图。可设置整页、视口、裁剪和加载等待方式。助手也可按需读取网页正文。",
-    "2.0.0",
+    "2.0.1",
     "https://github.com/Sakura520222/astrbot_plugin_web_analyzer",
 )
 class WebScreenshotPlugin(Star):
@@ -150,7 +150,7 @@ class WebScreenshotPlugin(Star):
             stats = self.cache.get_stats()
             await event.send(
                 event.plain_result(
-                    f"✅ 已清空所有截图缓存（当前缓存 {stats['total']} 条）"
+                    f"已清空所有截图缓存（当前缓存 {stats['total']} 条）"
                 )
             )
             return
@@ -163,7 +163,7 @@ class WebScreenshotPlugin(Star):
                 f"- 总数: {stats['total']} 条，有效 {stats['valid']} 条，过期 {stats['expired']} 条\n"
                 f"- 有效期: {s['cache_expire_time_min']} 分钟\n"
                 f"- 条数上限: {s['max_cache_size']} 条\n"
-                f"- 缓存功能: {'✅ 已启用' if s['enable_cache'] else '❌ 已禁用'}\n"
+                f"- 缓存功能: {'已启用' if s['enable_cache'] else '已禁用'}\n"
                 "使用 /网页缓存 clear 清空所有缓存"
             )
         )
@@ -178,7 +178,7 @@ class WebScreenshotPlugin(Star):
         if action == "reload":
             self.screenshot_service._reset_browser_detection()
             await event.send(
-                event.plain_result("✅ 已重置浏览器检测缓存，下次截图将重新检测")
+                event.plain_result("已重置浏览器检测缓存，下次截图将重新检测")
             )
             return
         if action == "cleanup":
@@ -189,7 +189,7 @@ class WebScreenshotPlugin(Star):
         status = await self.screenshot_service.get_browser_status()
         if status["installed"]:
             text = (
-                f"✅ 系统浏览器可用：{status['browser_type'] or '未知'}\n"
+                f"系统浏览器可用：{status['browser_type'] or '未知'}\n"
                 f"版本: {status['browser_version'] or '未知'}\n"
                 f"路径: {status['install_path']}\n"
                 f"实例: 空闲 {status['browser_pool_size']} / "
@@ -197,7 +197,7 @@ class WebScreenshotPlugin(Star):
                 f"上限 {status['max_browser_instances']}"
             )
         else:
-            text = "❌ 未检测到系统浏览器，请安装 Chrome / Edge / Chromium"
+            text = "未检测到系统浏览器，请安装 Chrome / Edge / Chromium"
         if status["skipped_browsers"]:
             skips = "\n".join(
                 f"- {path}: {info['reason']}（约 {info['expires_in_min']} 分钟后重试）"
@@ -406,11 +406,7 @@ class WebScreenshotPlugin(Star):
         card_items = []
         for outcome in outcomes:
             if not outcome.ok:
-                message = event.plain_result(outcome.error or "截图失败，请稍后重试。")
-                if send_directly:
-                    await self.context.send_message(event.unified_msg_origin, message)
-                else:
-                    yield message
+                # Capture failures are logged; tools report them in their return value.
                 continue
 
             image = event.chain_result([Image.fromBytes(outcome.screenshot)])
